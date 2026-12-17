@@ -5477,6 +5477,11 @@ vk_device ggml_vk_get_device(size_t idx) {
 
         // Submit at least every 100 nodes, in case there are workloads without as much matmul.
         device->max_nodes_per_submit = 100;
+        // Honeykrisp: each submit boundary leaves the GPU idle for ~30 us, so batch more nodes per submit.
+        // The flop-based early submits still start the GPU while the rest of the graph is recorded.
+        if (device->driver_id == vk::DriverId::eMesaHoneykrisp) {
+            device->max_nodes_per_submit = 400;
+        }
         const char* GGML_VK_MAX_NODES_PER_SUBMIT = getenv("GGML_VK_MAX_NODES_PER_SUBMIT");
         if (GGML_VK_MAX_NODES_PER_SUBMIT != nullptr) {
             uint32_t max_nodes_per_submit = std::stoul(GGML_VK_MAX_NODES_PER_SUBMIT);
@@ -6995,6 +7000,14 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context * 
             if (m <= 8192 && k >= 1024) {
                 dmmv_wg = DMMV_WG_SIZE_LARGE;
             }
+        }
+    }
+    if (ctx->device->driver_id == vk::DriverId::eMesaHoneykrisp) {
+        // Float mat-vecs with few rows are latency-bound: with a subgroup-sized workgroup each thread
+        // walks K in many short serial steps. A larger workgroup shortens that chain.
+        if (((a_type == GGML_TYPE_F16 || a_type == GGML_TYPE_BF16) && m <= 256) ||
+            (a_type == GGML_TYPE_F32 && m <= 64)) {
+            dmmv_wg = DMMV_WG_SIZE_LARGE;
         }
     }
 
